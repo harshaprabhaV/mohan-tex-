@@ -174,14 +174,6 @@ function App() {
     }))
   );
 
-  // Order numbers start at 1 and only go up (MT-0001, MT-0002, ...).
-  const [lastOrderNo, setLastOrderNo] = useState(() =>
-    Math.max(
-      Number(readStorage(COUNTER_KEY, 0)) || 0,
-      highestOrderNo(readStorage(ORDERS_KEY, []))
-    )
-  );
-
   const [form, setForm] = useState(newForm);
   const [customers, setCustomers] = useState(() =>
     readStorage(CUSTOMERS_KEY, [])
@@ -205,9 +197,10 @@ function App() {
     localStorage.setItem(CUSTOMERS_KEY, JSON.stringify(customers));
   }, [customers]);
 
+  // Remove the old stored counter so it can't push numbers up.
   useEffect(() => {
-    localStorage.setItem(COUNTER_KEY, JSON.stringify(lastOrderNo));
-  }, [lastOrderNo]);
+    localStorage.removeItem(COUNTER_KEY);
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -266,7 +259,9 @@ function App() {
     [customers]
   );
 
-  const nextOrderNo = Math.max(lastOrderNo, highestOrderNo(orders)) + 1;
+  // Next number = highest existing order + 1.
+  // No orders → MT-0001. Delete the last order → its number is free again.
+  const nextOrderNo = highestOrderNo(orders) + 1;
 
   const subtotal = subtotalOf(form.products);
   const gstAmount = subtotal * (Number(form.gst) / 100);
@@ -372,7 +367,6 @@ function App() {
     };
 
     setOrders((previous) => [order, ...previous]);
-    setLastOrderNo(orderNo);
     saveCustomerDetails(order.customer, order.address, order.size);
     setForm(newForm());
     setActiveTab("pending");
