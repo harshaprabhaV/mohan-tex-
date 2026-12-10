@@ -1,23 +1,36 @@
-
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { jsPDF } from "jspdf";
 import Mt from "./Mt.jpeg";
 import "./App.css";
 
 const ORDERS_KEY = "mohanTexOrders";
 const CUSTOMERS_KEY = "mohanTexCustomers";
-const COUNTER_KEY = "mohanTexNextOrderNumber";
+const COUNTER_KEY = "mohanTexLastOrderNo";
 
 const today = () => {
-  const date = new Date();
-  return new Date(date.getTime() - date.getTimezoneOffset() * 60000)
+  const d = new Date();
+  return new Date(d.getTime() - d.getTimezoneOffset() * 60000)
     .toISOString()
-    .split("T")[0];
+    .slice(0, 10);
 };
 
-const emptyItem = () => ({ details: "", qty: "", rate: "" });
+const readStorage = (key, fallback) => {
+  try {
+    const value = localStorage.getItem(key);
+    return value ? JSON.parse(value) : fallback;
+  } catch {
+    return fallback;
+  }
+};
 
-const initialForm = () => ({
+const newProduct = () => ({
+  id: `${Date.now()}-${Math.random()}`,
+  particulars: "",
+  qty: "",
+  rate: "",
+});
+
+const newForm = () => ({
   date: today(),
   customer: "",
   address: "",
@@ -27,8 +40,25 @@ const initialForm = () => ({
   printing: "",
   folding: "",
   deliveryDate: "",
-  items: [emptyItem()],
+  products: [newProduct()],
 });
+
+const formatOrderNumber = (number) =>
+  `MT-${String(number).padStart(4, "0")}`;
+
+const formatDate = (value) => {
+  if (!value) return "-";
+  return new Date(`${value}T00:00:00`).toLocaleDateString("en-IN");
+};
+
+const amountOf = (product) =>
+  Number(product.qty || 0) * Number(product.rate || 0);
+
+const subtotalOf = (products = []) =>
+  products.reduce((sum, product) => sum + amountOf(product), 0);
+
+const quantityOf = (products = []) =>
+  products.reduce((sum, product) => sum + Number(product.qty || 0), 0);
 
 const money = (value) =>
   Number(value || 0).toLocaleString("en-IN", {
@@ -36,117 +66,365 @@ const money = (value) =>
     maximumFractionDigits: 2,
   });
 
-const getItemAmount = (item) =>
-  Number(item.qty || 0) * Number(item.rate || 0);
+const totalOf = (order) => {
+  const subtotal =
+    Number(order.subtotal) || subtotalOf(order.products || []);
 
-const getSubtotal = (items = []) =>
-  items.reduce((sum, item) => sum + getItemAmount(item), 0);
-
-const getGSTAmount = (subtotal, gst) =>
-  subtotal * (Number(gst || 0) / 100);
-
-const getOrderTotal = (order) => {
-  const subtotal = Number(
-    order.subtotal ??
-      getSubtotal(
-        order.items || [{ qty: order.qty, rate: order.rate }]
-      )
-  );
-
-  const gstAmount = Number(
-    order.gstAmount ?? getGSTAmount(subtotal, order.gst)
-  );
+  const gstAmount =
+    order.gstAmount !== undefined
+      ? Number(order.gstAmount)
+      : subtotal * (Number(order.gst || 0) / 100);
 
   return Number(order.total ?? subtotal + gstAmount);
 };
 
-const getQuantity = (items = []) =>
-  items.reduce((sum, item) => sum + Number(item.qty || 0), 0);
+const highestOrderNo = (orders) =>
+  orders.reduce(
+    (highest, order) => Math.max(highest, Number(order.orderNo) || 0),
+    0
+  );
 
-const formatDate = (date) => {
-  if (!date) return "-";
-  return new Date(`${date}T00:00:00`).toLocaleDateString("en-IN");
-};
+// Text box with a dark-themed suggestion dropdown (saved values).
+function SuggestInput({ value, onChange, suggestions, placeholder, required }) {
+  const [open, setOpen] = useState(false);
+  const [active, setActive] = useState(-1);
 
-const readStorage = (key, fallback) => {
-  try {
-    const stored = localStorage.getItem(key);
-    return stored ? JSON.parse(stored) : fallback;
-  } catch {
-    return fallback;
-  }
-};
+  const query = value.trim().toLowerCase();
+  const matches = suggestions
+    .filter(
+      (item) =>
+        item.toLowerCase().includes(query) && item.toLowerCase() !== query
+    )
+    .slice(0, 6);
 
-// Remove only the three specified old Harsha orders.
-const isOldHarshaOrder = (order) => {
-  const customer = String(order.customer || "").trim().toLowerCase();
-  const address = String(order.address || "").trim().toLowerCase();
-  const qty = Number(order.qty ?? getQuantity(order.items || []));
-  const size = String(order.size || "").replace(/\s/g, "").toLowerCase();
+  const pick = (item) => {
+    onChange(item);
+    setOpen(false);
+    setActive(-1);
+  };
+
+  const handleKeyDown = (event) => {
+    if (!open || matches.length === 0) return;
+
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      setActive((index) => (index + 1) % matches.length);
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      setActive((index) => (index <= 0 ? matches.length - 1 : index - 1));
+    } else if (event.key === "Enter" && active >= 0) {
+      event.preventDefault();
+      pick(matches[active]);
+    } else if (event.key === "Escape") {
+      setOpen(false);
+    }
+  };
 
   return (
-    customer === "harsha" &&
-    address.includes("villupuram") &&
-    ((qty === 222 && size === "15") ||
-      (qty === 22 && size === "15*18"))
+    <div className="suggest">
+      <input
+        type="text"
+        autoComplete="off"
+        placeholder={placeholder}
+        value={value}
+        required={required}
+        onChange={(e) => {
+          onChange(e.target.value);
+          setOpen(true);
+          setActive(-1);
+        }}
+        onFocus={() => setOpen(true)}
+        onBlur={() => setTimeout(() => setOpen(false), 120)}
+        onKeyDown={handleKeyDown}
+      />
+
+      {open && matches.length > 0 && (
+        <ul className="suggest-list">
+          {matches.map((item, index) => (
+            <li
+              key={item}
+              className={index === active ? "active" : ""}
+              onMouseDown={(e) => {
+                e.preventDefault();
+                pick(item);
+              }}
+            >
+              {item}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
   );
-};
-
-const getNextOrderNumber = (orders) => {
-  const savedCounter = Number(localStorage.getItem(COUNTER_KEY) || 1);
-
-  const highestExistingNumber = orders.reduce((highest, order) => {
-    const number = Number(
-      String(order.orderNo || order.orderNumber || "").replace(
-        /[^0-9]/g,
-        ""
-      )
-    );
-    return Math.max(highest, number || 0);
-  }, 0);
-
-  return Math.max(savedCounter, highestExistingNumber + 1, 1);
-};
+}
 
 function App() {
-  const [orders, setOrders] = useState(() => {
-    const savedOrders = readStorage(ORDERS_KEY, []);
-    return savedOrders.filter((order) => !isOldHarshaOrder(order));
-  });
+  const [orders, setOrders] = useState(() =>
+    readStorage(ORDERS_KEY, []).map((order) => ({
+      ...order,
+      products:
+        order.products ||
+        (order.items || []).map((item) => ({
+          id: `${Date.now()}-${Math.random()}`,
+          particulars: item.particulars || item.details || "",
+          qty: item.qty || "",
+          rate: item.rate || "",
+        })),
+      status: order.status || "pending",
+    }))
+  );
 
-  const [form, setForm] = useState(initialForm);
+  // Order numbers start at 1 and only go up (MT-0001, MT-0002, ...).
+  const [lastOrderNo, setLastOrderNo] = useState(() =>
+    Math.max(
+      Number(readStorage(COUNTER_KEY, 0)) || 0,
+      highestOrderNo(readStorage(ORDERS_KEY, []))
+    )
+  );
+
+  const [form, setForm] = useState(newForm);
+  const [customers, setCustomers] = useState(() =>
+    readStorage(CUSTOMERS_KEY, [])
+  );
   const [activeTab, setActiveTab] = useState("all");
-  const [selectedOrder, setSelectedOrder] = useState(null);
   const [search, setSearch] = useState("");
+  const [selectedOrder, setSelectedOrder] = useState(null);
   const [toast, setToast] = useState("");
-  const [notificationPermission, setNotificationPermission] = useState(
+  const [notificationPermission, setNotificationPermission] = useState(() =>
     "Notification" in window ? Notification.permission : "unsupported"
   );
 
-  const customerSuggestions = useMemo(
-    () => readStorage(CUSTOMERS_KEY, []),
-    []
-  );
+  const reminderLock = useRef(new Set());
+  const toastTimer = useRef(null);
 
-  // Save orders automatically.
   useEffect(() => {
     localStorage.setItem(ORDERS_KEY, JSON.stringify(orders));
-    localStorage.setItem(
-      COUNTER_KEY,
-      String(getNextOrderNumber(orders))
-    );
   }, [orders]);
 
-  // Toast message.
+  useEffect(() => {
+    localStorage.setItem(CUSTOMERS_KEY, JSON.stringify(customers));
+  }, [customers]);
+
+  useEffect(() => {
+    localStorage.setItem(COUNTER_KEY, JSON.stringify(lastOrderNo));
+  }, [lastOrderNo]);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimer.current) clearTimeout(toastTimer.current);
+    };
+  }, []);
+
   const showToast = (message) => {
     setToast(message);
-    window.setTimeout(() => setToast(""), 3500);
+    if (toastTimer.current) clearTimeout(toastTimer.current);
+    toastTimer.current = setTimeout(() => setToast(""), 3500);
   };
 
-  // Request notification permission.
+  const updateForm = (field, value) => {
+    setForm((previous) => ({ ...previous, [field]: value }));
+  };
+
+  const updateProduct = (id, field, value) => {
+    setForm((previous) => ({
+      ...previous,
+      products: previous.products.map((product) =>
+        product.id === id ? { ...product, [field]: value } : product
+      ),
+    }));
+  };
+
+  const addProduct = () => {
+    setForm((previous) => ({
+      ...previous,
+      products: [...previous.products, newProduct()],
+    }));
+  };
+
+  const removeProduct = (id) => {
+    setForm((previous) => ({
+      ...previous,
+      products:
+        previous.products.length === 1
+          ? [newProduct()]
+          : previous.products.filter((product) => product.id !== id),
+    }));
+  };
+
+  const customerNames = useMemo(
+    () => [...new Set(customers.map((item) => item.customer).filter(Boolean))],
+    [customers]
+  );
+
+  const addressSuggestions = useMemo(
+    () => [...new Set(customers.map((item) => item.address).filter(Boolean))],
+    [customers]
+  );
+
+  const sizeSuggestions = useMemo(
+    () => [...new Set(customers.map((item) => item.size).filter(Boolean))],
+    [customers]
+  );
+
+  const nextOrderNo = Math.max(lastOrderNo, highestOrderNo(orders)) + 1;
+
+  const subtotal = subtotalOf(form.products);
+  const gstAmount = subtotal * (Number(form.gst) / 100);
+  const grandTotal = subtotal + gstAmount;
+  const totalQuantity = quantityOf(form.products);
+
+  const saveCustomerDetails = (customer, address, size) => {
+    setCustomers((previous) => {
+      const filtered = previous.filter(
+        (item) =>
+          item.customer?.trim().toLowerCase() !==
+          customer.trim().toLowerCase()
+      );
+      return [{ customer: customer.trim(), address, size }, ...filtered];
+    });
+  };
+
+  const handleCustomerTyping = (value) => {
+    const match = customers.find(
+      (item) =>
+        item.customer?.trim().toLowerCase() === value.trim().toLowerCase()
+    );
+
+    setForm((previous) => ({
+      ...previous,
+      customer: value,
+      ...(match
+        ? { address: match.address || "", size: match.size || "" }
+        : {}),
+    }));
+  };
+
+  const saveOrder = (event) => {
+    event.preventDefault();
+
+    if (!form.customer.trim()) {
+      showToast("Please enter the customer name.");
+      return;
+    }
+
+    if (!form.address.trim()) {
+      showToast("Please enter the customer address.");
+      return;
+    }
+
+    const products = form.products.filter(
+      (product) =>
+        product.particulars.trim() ||
+        product.qty !== "" ||
+        product.rate !== ""
+    );
+
+    if (products.length === 0) {
+      showToast("Please enter at least one product.");
+      return;
+    }
+
+    const invalidProduct = products.some(
+      (product) =>
+        !product.particulars.trim() ||
+        product.qty === "" ||
+        Number(product.qty) <= 0 ||
+        product.rate === "" ||
+        Number(product.rate) < 0
+    );
+
+    if (invalidProduct) {
+      showToast("Complete particulars, quantity and rate for every product.");
+      return;
+    }
+
+    const orderNo = nextOrderNo;
+    const orderSubtotal = subtotalOf(products);
+    const orderGST = orderSubtotal * (Number(form.gst) / 100);
+
+    const order = {
+      id: `${Date.now()}-${orderNo}`,
+      orderNo,
+      date: form.date,
+      customer: form.customer.trim(),
+      address: form.address.trim(),
+      size: form.size.trim(),
+      gst: Number(form.gst),
+      handle: form.handle,
+      printing: form.printing.trim(),
+      folding: form.folding.trim(),
+      deliveryDate: form.deliveryDate,
+      products: products.map((product) => ({
+        ...product,
+        qty: Number(product.qty),
+        rate: Number(product.rate),
+      })),
+      quantity: quantityOf(products),
+      subtotal: orderSubtotal,
+      gstAmount: orderGST,
+      total: orderSubtotal + orderGST,
+      status: "pending",
+      createdAt: new Date().toISOString(),
+      completedAt: null,
+      nextReminderAt: form.deliveryDate
+        ? new Date(`${form.deliveryDate}T09:00:00`).toISOString()
+        : null,
+    };
+
+    setOrders((previous) => [order, ...previous]);
+    setLastOrderNo(orderNo);
+    saveCustomerDetails(order.customer, order.address, order.size);
+    setForm(newForm());
+    setActiveTab("pending");
+    showToast(`Order ${formatOrderNumber(orderNo)} saved successfully!`);
+  };
+
+  const markCompleted = (orderId) => {
+    setOrders((previous) =>
+      previous.map((order) =>
+        order.id === orderId
+          ? {
+              ...order,
+              status: "completed",
+              completedAt: new Date().toISOString(),
+              nextReminderAt: null,
+            }
+          : order
+      )
+    );
+    setSelectedOrder(null);
+    showToast("Order moved to Completed successfully.");
+  };
+
+  const markPending = (orderId) => {
+    setOrders((previous) =>
+      previous.map((order) =>
+        order.id === orderId
+          ? {
+              ...order,
+              status: "pending",
+              completedAt: null,
+              nextReminderAt: order.deliveryDate
+                ? new Date(Date.now() + 5 * 60 * 60 * 1000).toISOString()
+                : null,
+            }
+          : order
+      )
+    );
+    setSelectedOrder(null);
+    setActiveTab("pending");
+    showToast("Order moved to Pending.");
+  };
+
+  const deleteOrder = (orderId) => {
+    if (!window.confirm("Delete this order permanently?")) return;
+    setOrders((previous) => previous.filter((order) => order.id !== orderId));
+    setSelectedOrder(null);
+    showToast("Order deleted successfully.");
+  };
+
   const enableNotifications = async () => {
     if (!("Notification" in window)) {
-      setNotificationPermission("unsupported");
       showToast("This browser does not support notifications.");
       return;
     }
@@ -157,368 +435,382 @@ function App() {
 
       if (permission === "granted") {
         new Notification("MOHAN TEX", {
-          body: "Notifications are enabled successfully!",
+          body: "Delivery reminders are enabled.",
         });
-        showToast("Notifications enabled successfully!");
-      } else if (permission === "denied") {
-        showToast(
-          "Notifications are blocked. Please allow them in browser settings."
-        );
+        showToast("Notifications enabled.");
       } else {
         showToast("Notification permission was not granted.");
       }
     } catch {
-      showToast("Unable to enable notifications.");
+      showToast("Could not enable notifications.");
     }
   };
 
-  // Ask for notification permission when the app opens.
+  // Ask about orders when their reminder time arrives.
+  // A declined reminder is rescheduled for five hours later.
   useEffect(() => {
-    if (!("Notification" in window)) {
-      setNotificationPermission("unsupported");
-      return;
-    }
+    const checkReminders = () => {
+      const now = Date.now();
 
-    setNotificationPermission(Notification.permission);
+      orders.forEach((order) => {
+        if (
+          order.status === "completed" ||
+          !order.nextReminderAt ||
+          new Date(order.nextReminderAt).getTime() > now ||
+          reminderLock.current.has(order.id)
+        ) {
+          return;
+        }
 
-    if (Notification.permission === "default") {
-      Notification.requestPermission()
-        .then((permission) => {
-          setNotificationPermission(permission);
-        })
-        .catch(() => {
-          setNotificationPermission(Notification.permission);
-        });
-    }
-  }, []);
+        reminderLock.current.add(order.id);
 
-  // Send browser notification.
-  const sendNotification = (order) => {
-    if (
-      "Notification" in window &&
-      Notification.permission === "granted"
-    ) {
-      try {
-        new Notification(`MOHAN TEX - ORDER #${order.orderNo}`, {
-          body: `Delivery reminder for ${order.customer}. Please check whether this order is completed.`,
-          tag: `mohan-tex-${order.id}`,
-        });
-      } catch (error) {
-        console.error("Notification error:", error);
-      }
-    }
-  };
+        if ("Notification" in window && Notification.permission === "granted") {
+          try {
+            new Notification(`MOHAN TEX - ${formatOrderNumber(order.orderNo)}`, {
+              body: `Delivery check for ${order.customer}.`,
+              tag: `order-${order.id}`,
+            });
+          } catch {
+            // The confirmation prompt below still works.
+          }
+        }
 
-  const updateField = (field, value) => {
-    setForm((previous) => ({
-      ...previous,
-      [field]: value,
-    }));
-  };
+        const completed = window.confirm(
+          `MOHAN TEX DELIVERY REMINDER\n\n` +
+            `Order: ${formatOrderNumber(order.orderNo)}\n` +
+            `Customer: ${order.customer}\n` +
+            `Delivery date: ${formatDate(order.deliveryDate)}\n\n` +
+            `Have you completed this order?\n\n` +
+            `OK = Yes, move to Completed\n` +
+            `Cancel = No, remind again after 5 hours`
+        );
 
-  const updateItem = (index, field, value) => {
-    setForm((previous) => ({
-      ...previous,
-      items: previous.items.map((item, itemIndex) =>
-        itemIndex === index
-          ? { ...item, [field]: value }
-          : item
-      ),
-    }));
-  };
+        setOrders((previous) =>
+          previous.map((item) =>
+            item.id === order.id
+              ? completed
+                ? {
+                    ...item,
+                    status: "completed",
+                    completedAt: new Date().toISOString(),
+                    nextReminderAt: null,
+                  }
+                : {
+                    ...item,
+                    status: "pending",
+                    nextReminderAt: new Date(
+                      Date.now() + 5 * 60 * 60 * 1000
+                    ).toISOString(),
+                  }
+              : item
+          )
+        );
 
-  const addItem = () => {
-    setForm((previous) => ({
-      ...previous,
-      items: [...previous.items, emptyItem()],
-    }));
-  };
+        showToast(
+          completed
+            ? `${formatOrderNumber(order.orderNo)} marked Completed.`
+            : "Reminder scheduled again after 5 hours."
+        );
 
-  const removeItem = (index) => {
-    setForm((previous) => ({
-      ...previous,
-      items:
-        previous.items.length === 1
-          ? [emptyItem()]
-          : previous.items.filter((_, i) => i !== index),
-    }));
-  };
-
-  const subtotal = getSubtotal(form.items);
-  const gstAmount = getGSTAmount(subtotal, form.gst);
-  const total = subtotal + gstAmount;
-  const totalQty = getQuantity(form.items);
-
-  // Remember customer details.
-  const saveCustomer = (customerData) => {
-    const existing = readStorage(CUSTOMERS_KEY, []);
-
-    const updated = [
-      {
-        customer: customerData.customer,
-        address: customerData.address,
-        size: customerData.size,
-      },
-      ...existing.filter(
-        (item) =>
-          item.customer?.toLowerCase() !==
-          customerData.customer.toLowerCase()
-      ),
-    ];
-
-    localStorage.setItem(CUSTOMERS_KEY, JSON.stringify(updated));
-  };
-
-  // SAVE ORDER.
-  const saveOrder = (event) => {
-    event.preventDefault();
-
-    if (!form.customer.trim()) {
-      showToast("Please enter customer name.");
-      return;
-    }
-
-    if (!form.address.trim()) {
-      showToast("Please enter customer address.");
-      return;
-    }
-
-    const validItems = form.items.filter(
-      (item) =>
-        item.details.trim() ||
-        Number(item.qty) > 0 ||
-        Number(item.rate) > 0
-    );
-
-    if (validItems.length === 0) {
-      showToast("Please enter at least one product detail.");
-      return;
-    }
-
-    if (
-      validItems.some(
-        (item) =>
-          !item.details.trim() ||
-          Number(item.qty) <= 0 ||
-          Number(item.rate) < 0 ||
-          item.qty === "" ||
-          item.rate === ""
-      )
-    ) {
-      showToast(
-        "Please complete all product details, quantity and rate."
-      );
-      return;
-    }
-
-    const confirmed = window.confirm(
-      "Are you sure you want to save this order?"
-    );
-
-    if (!confirmed) return;
-
-    const nextNumber = getNextOrderNumber(orders);
-    const orderSubtotal = getSubtotal(validItems);
-    const orderGST = getGSTAmount(orderSubtotal, form.gst);
-
-    const newOrder = {
-      id: `${Date.now()}-${nextNumber}`,
-      orderNo: nextNumber,
-      date: form.date,
-      customer: form.customer.trim(),
-      address: form.address.trim(),
-      size: form.size,
-      gst: form.gst,
-      gstAmount: orderGST,
-      subtotal: orderSubtotal,
-      total: orderSubtotal + orderGST,
-      qty: getQuantity(validItems),
-      handle: form.handle,
-      printing: form.printing,
-      folding: form.folding,
-      deliveryDate: form.deliveryDate,
-      items: validItems,
-      status: "pending",
-      createdAt: new Date().toISOString(),
-      completedAt: null,
-      notificationSent: false,
-      nextReminderAt: null,
+        window.setTimeout(() => {
+          reminderLock.current.delete(order.id);
+        }, 1000);
+      });
     };
 
-    setOrders((previous) => [newOrder, ...previous]);
+    checkReminders();
+    const interval = window.setInterval(checkReminders, 30000);
+    return () => window.clearInterval(interval);
+  }, [orders]);
 
-    localStorage.setItem(
-      COUNTER_KEY,
-      String(nextNumber + 1)
-    );
-
-    saveCustomer(newOrder);
-    setForm(initialForm());
-    setSelectedOrder(null);
-    setActiveTab("pending");
-
-    showToast(
-      `ORDER #${nextNumber} added successfully and saved as PENDING!`
-    );
-  };
-
-  // MARK ORDER COMPLETED.
-  const markCompleted = (orderId) => {
-    setOrders((previous) =>
-      previous.map((order) =>
-        order.id === orderId
-          ? {
-              ...order,
-              status: "completed",
-              completedAt: new Date().toISOString(),
-              notificationSent: true,
-              nextReminderAt: null,
-            }
-          : order
-      )
-    );
-
-    setSelectedOrder(null);
-    showToast("Order marked as completed!");
-  };
-
-  // MOVE ORDER TO PENDING.
-  const markPending = (orderId) => {
-    setOrders((previous) =>
-      previous.map((order) =>
-        order.id === orderId
-          ? {
-              ...order,
-              status: "pending",
-              completedAt: null,
-              notificationSent: false,
-              nextReminderAt: null,
-            }
-          : order
-      )
-    );
-
-    setSelectedOrder(null);
-    setActiveTab("pending");
-    showToast("Order moved to pending.");
-  };
-
-  // DELETE ORDER.
-  const deleteOrder = (orderId) => {
-    const confirmed = window.confirm(
-      "Are you sure you want to delete this order permanently?"
-    );
-
-    if (!confirmed) return;
-
-    setOrders((previous) =>
-      previous.filter((order) => order.id !== orderId)
-    );
-
-    setSelectedOrder(null);
-    showToast("Order deleted successfully.");
-  };
-
-  // DOWNLOAD PDF.
+  // PDF: dark pages, light text, all form details and every product.
   const downloadPDF = (order) => {
-    const pdf = new jsPDF();
+    const pdf = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
 
-    pdf.setFontSize(20);
-    pdf.setTextColor(100, 35, 35);
-    pdf.text("MOHAN TEX", 15, 20);
+    const pageWidth = pdf.internal.pageSize.getWidth();
+    const pageHeight = pdf.internal.pageSize.getHeight();
+    const margin = 14;
+    const contentWidth = pageWidth - margin * 2;
+    const bottomLimit = pageHeight - 18;
+    let y = 0;
 
-    pdf.setFontSize(11);
-    pdf.setTextColor(50, 50, 50);
+    const colors = {
+      background: [20, 21, 26],
+      panel: [34, 36, 44],
+      panel2: [43, 44, 53],
+      gold: [213, 173, 101],
+      cream: [244, 231, 208],
+      purple: [197, 178, 218],
+      white: [245, 244, 240],
+      muted: [190, 187, 192],
+      red: [255, 100, 110],
+    };
 
-    pdf.text(`ORDER #${order.orderNo}`, 15, 32);
-    pdf.text(`Date: ${formatDate(order.date)}`, 15, 40);
-    pdf.text(`Customer: ${order.customer}`, 15, 48);
-    pdf.text(`Address: ${order.address}`, 15, 56);
-    pdf.text(`Size: ${order.size || "-"}`, 15, 64);
-    pdf.text(`Handle: ${order.handle || "-"}`, 15, 72);
-    pdf.text(`GST: ${order.gst}%`, 15, 80);
+    const drawPageBackground = () => {
+      pdf.setFillColor(...colors.background);
+      pdf.rect(0, 0, pageWidth, pageHeight, "F");
+    };
 
-    let y = 94;
+    const drawHeader = (continued = false) => {
+      drawPageBackground();
 
-    pdf.setFont(undefined, "bold");
-    pdf.text("Details", 15, y);
-    pdf.text("Qty", 105, y);
-    pdf.text("Rate", 135, y);
-    pdf.text("Amount", 175, y);
+      pdf.setFillColor(...colors.panel);
+      pdf.roundedRect(margin, 10, contentWidth, 29, 3, 3, "F");
 
-    y += 8;
-    pdf.setFont(undefined, "normal");
+      pdf.setFont("helvetica", "bold");
+      pdf.setFontSize(18);
+      pdf.setTextColor(...colors.gold);
+      pdf.text("MOHAN TEX", margin + 7, 21);
 
-    (order.items || []).forEach((item) => {
-      if (y > 260) {
+      pdf.setFont("helvetica", "normal");
+      pdf.setFontSize(8);
+      pdf.setTextColor(...colors.muted);
+      pdf.text("ORDER MANAGEMENT / ORDER SUMMARY", margin + 7, 28);
+
+      pdf.setFont("helvetica", "bold");
+      pdf.setFontSize(10);
+      pdf.setTextColor(...colors.cream);
+      pdf.text(formatOrderNumber(order.orderNo), pageWidth - margin - 7, 21, {
+        align: "right",
+      });
+
+      pdf.setFont("helvetica", "normal");
+      pdf.setFontSize(8);
+      pdf.setTextColor(...colors.muted);
+      pdf.text(
+        continued ? "CONTINUED" : `Order date: ${formatDate(order.date)}`,
+        pageWidth - margin - 7,
+        28,
+        { align: "right" }
+      );
+
+      y = 47;
+    };
+
+    const footer = () => {
+      pdf.setDrawColor(...colors.panel2);
+      pdf.line(margin, pageHeight - 12, pageWidth - margin, pageHeight - 12);
+      pdf.setFont("helvetica", "normal");
+      pdf.setFontSize(7);
+      pdf.setTextColor(...colors.muted);
+      pdf.text("MOHAN TEX", margin, pageHeight - 7);
+      pdf.text(
+        `Page ${pdf.internal.getNumberOfPages()}`,
+        pageWidth - margin,
+        pageHeight - 7,
+        { align: "right" }
+      );
+    };
+
+    const ensureSpace = (height) => {
+      if (y + height > bottomLimit) {
+        footer();
         pdf.addPage();
-        y = 20;
+        drawHeader(true);
       }
+    };
 
-      pdf.text(String(item.details || "-").slice(0, 40), 15, y);
-      pdf.text(String(item.qty || 0), 105, y);
-      pdf.text(String(item.rate || 0), 135, y);
-      pdf.text(money(getItemAmount(item)), 175, y);
-      y += 8;
+    const drawSectionTitle = (title) => {
+      ensureSpace(12);
+      pdf.setFont("helvetica", "bold");
+      pdf.setFontSize(10);
+      pdf.setTextColor(...colors.gold);
+      pdf.text(title, margin, y + 5);
+      y += 10;
+    };
+
+    const drawField = (label, value, width = contentWidth) => {
+      const lines = pdf.splitTextToSize(String(value || "-"), width - 8);
+      const height = Math.max(13, 7 + lines.length * 4.2);
+
+      ensureSpace(height + 2);
+
+      pdf.setFillColor(...colors.panel);
+      pdf.roundedRect(margin, y, width, height, 2, 2, "F");
+
+      pdf.setFont("helvetica", "bold");
+      pdf.setFontSize(7);
+      pdf.setTextColor(...colors.purple);
+      pdf.text(label.toUpperCase(), margin + 4, y + 5);
+
+      pdf.setFont("helvetica", "normal");
+      pdf.setFontSize(8);
+      pdf.setTextColor(...colors.white);
+      pdf.text(lines, margin + 4, y + 10);
+
+      y += height + 3;
+    };
+
+    drawHeader();
+
+    drawSectionTitle("CUSTOMER INFORMATION");
+    drawField("Customer name", order.customer);
+    drawField("Address", order.address);
+    drawField("Size", order.size);
+
+    drawSectionTitle("ORDER INFORMATION");
+    drawField("Order number", formatOrderNumber(order.orderNo));
+    drawField("Order date", formatDate(order.date));
+    drawField("Delivery date", formatDate(order.deliveryDate));
+    drawField("GST", `${order.gst}%`);
+    drawField("Handle", order.handle);
+    drawField("Folding", order.folding);
+
+    // Printing instructions highlighted in red.
+    const printingLines = pdf.splitTextToSize(
+      String(order.printing || "-"),
+      contentWidth - 10
+    );
+    const printingHeight = Math.max(17, 12 + printingLines.length * 4.2);
+
+    ensureSpace(printingHeight + 5);
+
+    pdf.setFillColor(55, 29, 34);
+    pdf.setDrawColor(...colors.red);
+    pdf.roundedRect(margin, y, contentWidth, printingHeight, 2, 2, "FD");
+
+    pdf.setFont("helvetica", "bold");
+    pdf.setFontSize(8);
+    pdf.setTextColor(...colors.red);
+    pdf.text("PRINTING INSTRUCTIONS", margin + 5, y + 6);
+
+    pdf.setFont("helvetica", "normal");
+    pdf.setFontSize(8);
+    pdf.setTextColor(255, 190, 190);
+    pdf.text(printingLines, margin + 5, y + 12);
+
+    y += printingHeight + 5;
+
+    drawSectionTitle("PRODUCTS");
+
+    const products = order.products || [];
+
+    products.forEach((product, index) => {
+      const particularsLines = pdf.splitTextToSize(
+        String(product.particulars || "-"),
+        contentWidth - 10
+      );
+      const cardHeight = Math.max(31, 18 + particularsLines.length * 4);
+
+      ensureSpace(cardHeight + 4);
+
+      pdf.setFillColor(...colors.panel);
+      pdf.roundedRect(margin, y, contentWidth, cardHeight, 2, 2, "F");
+
+      pdf.setFont("helvetica", "bold");
+      pdf.setFontSize(8);
+      pdf.setTextColor(...colors.gold);
+      pdf.text(`PRODUCT ${index + 1}`, margin + 5, y + 6);
+
+      pdf.setFont("helvetica", "normal");
+      pdf.setFontSize(8);
+      pdf.setTextColor(...colors.white);
+      pdf.text(particularsLines, margin + 5, y + 12);
+
+      const detailY = y + cardHeight - 5;
+
+      pdf.setFont("helvetica", "bold");
+      pdf.setFontSize(7);
+      pdf.setTextColor(...colors.purple);
+      pdf.text(`QTY: ${product.qty}`, margin + 5, detailY);
+      pdf.text(`RATE: Rs. ${money(product.rate)}`, margin + 55, detailY);
+      pdf.text(
+        `AMOUNT: Rs. ${money(amountOf(product))}`,
+        pageWidth - margin - 5,
+        detailY,
+        { align: "right" }
+      );
+
+      y += cardHeight + 4;
     });
 
-    y += 8;
-    pdf.setFont(undefined, "bold");
-    pdf.text(`Subtotal: Rs. ${money(order.subtotal)}`, 125, y);
+    drawSectionTitle("PAYMENT SUMMARY");
 
-    y += 8;
-    pdf.text(
-      `GST (${order.gst}%): Rs. ${money(order.gstAmount)}`,
-      125,
-      y
-    );
+    [
+      ["Total quantity", quantityOf(products)],
+      ["Subtotal", `Rs. ${money(order.subtotal)}`],
+      [`GST (${order.gst}%)`, `Rs. ${money(order.gstAmount)}`],
+    ].forEach(([label, value]) => {
+      ensureSpace(12);
+      pdf.setFillColor(...colors.panel);
+      pdf.roundedRect(margin, y, contentWidth, 10, 2, 2, "F");
 
-    y += 8;
-    pdf.text(
-      `Total: Rs. ${money(getOrderTotal(order))}`,
-      125,
-      y
-    );
+      pdf.setFont("helvetica", "normal");
+      pdf.setFontSize(8);
+      pdf.setTextColor(...colors.muted);
+      pdf.text(String(label), margin + 5, y + 6.5);
 
-    y += 14;
-    pdf.setFont(undefined, "normal");
-    pdf.text(
-      `Delivery Date: ${formatDate(order.deliveryDate)}`,
-      15,
-      y
-    );
+      pdf.setFont("helvetica", "bold");
+      pdf.setTextColor(...colors.white);
+      pdf.text(String(value), pageWidth - margin - 5, y + 6.5, {
+        align: "right",
+      });
 
-    pdf.save(`MohanTex_Order_${order.orderNo}.pdf`);
-    showToast("PDF downloaded successfully!");
+      y += 12;
+    });
+
+    ensureSpace(17);
+    pdf.setFillColor(63, 49, 30);
+    pdf.setDrawColor(...colors.gold);
+    pdf.roundedRect(margin, y, contentWidth, 14, 2, 2, "FD");
+
+    pdf.setFont("helvetica", "bold");
+    pdf.setFontSize(10);
+    pdf.setTextColor(...colors.gold);
+    pdf.text("GRAND TOTAL", margin + 5, y + 9);
+
+    pdf.setFontSize(11);
+    pdf.setTextColor(...colors.cream);
+    pdf.text(`Rs. ${money(totalOf(order))}`, pageWidth - margin - 5, y + 9, {
+      align: "right",
+    });
+
+    y += 19;
+
+    drawField("Order status", order.status.toUpperCase());
+    if (order.completedAt) {
+      drawField(
+        "Completed on",
+        new Date(order.completedAt).toLocaleString("en-IN")
+      );
+    }
+
+    footer();
+    pdf.save(`MohanTex_${formatOrderNumber(order.orderNo)}.pdf`);
+    showToast("Professional order PDF downloaded.");
   };
 
-  // WHATSAPP SHARE.
   const shareWhatsApp = (order) => {
-    const itemText = (order.items || [])
+    const productText = (order.products || [])
       .map(
-        (item) =>
-          `${item.details || "Product"} | Qty: ${
-            item.qty || 0
-          } | Rate: ₹${item.rate || 0} | Amount: ₹${money(
-            getItemAmount(item)
-          )}`
+        (product, index) =>
+          `${index + 1}. ${product.particulars} | Qty: ${product.qty} | Rate: Rs.${money(
+            product.rate
+          )} | Amount: Rs.${money(amountOf(product))}`
       )
       .join("\n");
 
-    const message = `
-MOHAN TEX
-ORDER #${order.orderNo}
-
-Customer: ${order.customer}
-Address: ${order.address}
-
-${itemText}
-
-GST: ${order.gst}%
-Total: ₹${money(getOrderTotal(order))}
-Delivery: ${formatDate(order.deliveryDate)}
-Status: ${order.status.toUpperCase()}
-    `;
+    const message = [
+      "MOHAN TEX",
+      `Order: ${formatOrderNumber(order.orderNo)}`,
+      `Customer: ${order.customer}`,
+      `Address: ${order.address}`,
+      `Size: ${order.size || "-"}`,
+      `Handle: ${order.handle}`,
+      `Printing: ${order.printing || "-"}`,
+      `Folding: ${order.folding || "-"}`,
+      `Order date: ${formatDate(order.date)}`,
+      `Delivery date: ${formatDate(order.deliveryDate)}`,
+      "",
+      "PRODUCTS",
+      productText,
+      "",
+      `GST: ${order.gst}%`,
+      `Subtotal: Rs.${money(order.subtotal)}`,
+      `GST amount: Rs.${money(order.gstAmount)}`,
+      `Total: Rs.${money(totalOf(order))}`,
+      `Status: ${order.status.toUpperCase()}`,
+    ].join("\n");
 
     window.open(
       `https://wa.me/?text=${encodeURIComponent(message)}`,
@@ -526,125 +818,33 @@ Status: ${order.status.toUpperCase()}
     );
   };
 
-  // DELIVERY REMINDER SYSTEM.
-  useEffect(() => {
-    const checkReminders = () => {
-      const now = new Date();
-
-      orders.forEach((order) => {
-        if (order.status === "completed" || !order.deliveryDate) {
-          return;
-        }
-
-        const firstReminder = new Date(
-          `${order.deliveryDate}T09:00:00`
-        );
-
-        const dueForFirstReminder =
-          !order.notificationSent && now >= firstReminder;
-
-        const dueForFollowUp =
-          order.nextReminderAt &&
-          now >= new Date(order.nextReminderAt);
-
-        if (!dueForFirstReminder && !dueForFollowUp) {
-          return;
-        }
-
-        // Avoid showing the same reminder repeatedly.
-        setOrders((previous) =>
-          previous.map((item) =>
-            item.id === order.id
-              ? {
-                  ...item,
-                  notificationSent: true,
-                  nextReminderAt: null,
-                }
-              : item
-          )
-        );
-
-        // Browser notification.
-        sendNotification(order);
-
-        // Ask whether the order is completed.
-        const confirmed = window.confirm(
-          `MOHAN TEX REMINDER\n\nORDER #${order.orderNo}\nCustomer: ${order.customer}\n\nHas this order been completed successfully?\n\nOK = Completed\nCancel = Remind me again after 5 hours`
-        );
-
-        if (confirmed) {
-          markCompleted(order.id);
-        } else {
-          setOrders((previous) =>
-            previous.map((item) =>
-              item.id === order.id
-                ? {
-                    ...item,
-                    status: "pending",
-                    notificationSent: true,
-                    nextReminderAt: new Date(
-                      Date.now() + 5 * 60 * 60 * 1000
-                    ).toISOString(),
-                  }
-                : item
-            )
-          );
-        }
-      });
-    };
-
-    checkReminders();
-
-    const interval = window.setInterval(checkReminders, 60000);
-
-    return () => window.clearInterval(interval);
-  }, [orders]);
-
-  // FILTER ORDERS.
   const filteredOrders = orders.filter((order) => {
     const matchesTab =
       activeTab === "all" ||
       (activeTab === "pending" && order.status === "pending") ||
-      (activeTab === "completed" && order.status === "completed") ||
-      (activeTab === "upcoming" &&
-        order.status === "pending" &&
-        order.deliveryDate &&
-        new Date(`${order.deliveryDate}T00:00:00`) >=
-          new Date(`${today()}T00:00:00`));
+      (activeTab === "completed" && order.status === "completed");
 
-    const searchText = search.toLowerCase();
+    const query = search.trim().toLowerCase();
 
     const matchesSearch =
-      String(order.orderNo).includes(searchText) ||
-      order.customer.toLowerCase().includes(searchText) ||
-      order.address.toLowerCase().includes(searchText);
+      !query ||
+      String(order.orderNo).includes(query) ||
+      formatOrderNumber(order.orderNo).toLowerCase().includes(query) ||
+      (order.customer || "").toLowerCase().includes(query) ||
+      (order.address || "").toLowerCase().includes(query);
 
     return matchesTab && matchesSearch;
   });
 
-  // DASHBOARD COUNTS.
-  const pendingCount = orders.filter(
-    (order) => order.status === "pending"
-  ).length;
-
-  const completedCount = orders.filter(
-    (order) => order.status === "completed"
-  ).length;
-
-  const upcomingCount = orders.filter(
-    (order) =>
-      order.status === "pending" &&
-      order.deliveryDate &&
-      new Date(`${order.deliveryDate}T00:00:00`) >=
-        new Date(`${today()}T00:00:00`)
-  ).length;
+  const pendingCount = orders.filter((o) => o.status === "pending").length;
+  const completedCount = orders.filter((o) => o.status === "completed").length;
 
   return (
     <div className="app">
       <header className="header">
         <div className="brand">
           <div className="brand-icon">
-            <img src={Mt} alt="Mohan Tex logo" />
+            <img src={Mt} alt="Mohan Tex" />
           </div>
 
           <div>
@@ -664,46 +864,37 @@ Status: ${order.status.toUpperCase()}
       </header>
 
       <main className="main-container">
-        {/* NOTIFICATION SETTINGS */}
         <section className="notification-section">
-          <div>
-            <h3>Delivery Notifications</h3>
-            <p>
-              {notificationPermission === "granted"
-                ? "Browser notifications are enabled."
-                : notificationPermission === "denied"
-                ? "Notifications are blocked in your browser settings."
-                : notificationPermission === "unsupported"
-                ? "This browser does not support notifications."
-                : "Enable browser notifications for delivery reminders."}
-            </p>
+          <div className="notification-text">
+            <span
+              className={`notification-dot ${
+                notificationPermission === "granted" ? "on" : ""
+              }`}
+            />
+            <div>
+              <h3>Delivery Notifications</h3>
+              <p>
+                {notificationPermission === "granted"
+                  ? "Browser notifications are enabled."
+                  : notificationPermission === "unsupported"
+                  ? "This browser does not support notifications."
+                  : "Enable notifications to receive delivery reminders."}
+              </p>
+            </div>
           </div>
 
-          <div className="notification-controls">
-            <span className={`status ${
-              notificationPermission === "granted"
-                ? "completed"
-                : "pending"
-            }`}>
-              {notificationPermission === "granted"
-                ? "ENABLED"
-                : notificationPermission.toUpperCase()}
-            </span>
-
-            {notificationPermission !== "granted" &&
-              notificationPermission !== "unsupported" && (
-                <button
-                  type="button"
-                  className="secondary-button"
-                  onClick={enableNotifications}
-                >
-                  Enable Notifications
-                </button>
-              )}
-          </div>
+          {notificationPermission !== "granted" &&
+            notificationPermission !== "unsupported" && (
+              <button
+                type="button"
+                className="secondary-button"
+                onClick={enableNotifications}
+              >
+                Enable Notifications
+              </button>
+            )}
         </section>
 
-        {/* DASHBOARD */}
         <section className="dashboard">
           <div className="stat-card">
             <span>Total Orders</span>
@@ -719,116 +910,73 @@ Status: ${order.status.toUpperCase()}
             <span>Completed Orders</span>
             <h2>{completedCount}</h2>
           </div>
-
-          <div className="stat-card">
-            <span>Upcoming Deliveries</span>
-            <h2>{upcomingCount}</h2>
-          </div>
         </section>
 
-        {/* CREATE ORDER FORM */}
         <section className="form-section">
           <div className="section-heading">
             <div>
               <h2>Create New Order</h2>
-              <p>Enter customer and product details below.</p>
+              <p>Enter the order information below.</p>
             </div>
           </div>
 
           <form onSubmit={saveOrder}>
             <div className="form-grid">
               <div className="form-group">
+                <label>Order Number</label>
+                <div className="order-number-field">
+                  {formatOrderNumber(nextOrderNo)}
+                  <span>Auto</span>
+                </div>
+              </div>
+
+              <div className="form-group">
                 <label>Order Date</label>
                 <input
                   type="date"
                   value={form.date}
-                  onChange={(e) =>
-                    updateField("date", e.target.value)
-                  }
+                  onChange={(e) => updateForm("date", e.target.value)}
+                  required
                 />
               </div>
 
               <div className="form-group">
                 <label>Customer Name *</label>
-                <input
-                  type="text"
-                  list="customer-list"
+                <SuggestInput
                   placeholder="Enter customer name"
                   value={form.customer}
-                  onChange={(e) => {
-                    const value = e.target.value;
-                    updateField("customer", value);
-
-                    const match = customerSuggestions.find(
-                      (item) =>
-                        item.customer?.toLowerCase() ===
-                        value.toLowerCase()
-                    );
-
-                    if (match) {
-                      setForm((previous) => ({
-                        ...previous,
-                        address: match.address || "",
-                        size: match.size || "",
-                      }));
-                    }
-                  }}
+                  onChange={handleCustomerTyping}
+                  suggestions={customerNames}
                   required
                 />
-
-                <datalist id="customer-list">
-                  {customerSuggestions.map((item, index) => (
-                    <option key={index} value={item.customer} />
-                  ))}
-                </datalist>
               </div>
 
               <div className="form-group">
                 <label>Address *</label>
-                <input
-                  type="text"
-                  list="address-list"
+                <SuggestInput
                   placeholder="Enter customer address"
                   value={form.address}
-                  onChange={(e) =>
-                    updateField("address", e.target.value)
-                  }
+                  onChange={(value) => updateForm("address", value)}
+                  suggestions={addressSuggestions}
                   required
                 />
-
-                <datalist id="address-list">
-                  {customerSuggestions.map((item, index) => (
-                    <option key={index} value={item.address} />
-                  ))}
-                </datalist>
               </div>
 
               <div className="form-group">
                 <label>Size</label>
-                <input
-                  type="text"
-                  list="size-list"
+                <SuggestInput
                   placeholder="Enter size"
                   value={form.size}
-                  onChange={(e) =>
-                    updateField("size", e.target.value)
-                  }
+                  onChange={(value) => updateForm("size", value)}
+                  suggestions={sizeSuggestions}
                 />
-
-                <datalist id="size-list">
-                  {customerSuggestions.map((item, index) => (
-                    <option key={index} value={item.size} />
-                  ))}
-                </datalist>
               </div>
 
               <div className="form-group">
                 <label>GST</label>
                 <select
                   value={form.gst}
-                  onChange={(e) =>
-                    updateField("gst", e.target.value)
-                  }
+                  onChange={(e) => updateForm("gst", e.target.value)}
                 >
                   <option value="5">5%</option>
                   <option value="18">18%</option>
@@ -839,9 +987,7 @@ Status: ${order.status.toUpperCase()}
                 <label>Handle</label>
                 <select
                   value={form.handle}
-                  onChange={(e) =>
-                    updateField("handle", e.target.value)
-                  }
+                  onChange={(e) => updateForm("handle", e.target.value)}
                 >
                   <option value="Seeri">Seeri</option>
                   <option value="PVC Stick">PVC Stick</option>
@@ -849,26 +995,12 @@ Status: ${order.status.toUpperCase()}
               </div>
 
               <div className="form-group">
-                <label>Printing</label>
-                <input
-                  type="text"
-                  placeholder="Printing details"
-                  value={form.printing}
-                  onChange={(e) =>
-                    updateField("printing", e.target.value)
-                  }
-                />
-              </div>
-
-              <div className="form-group">
                 <label>Folding</label>
                 <input
                   type="text"
-                  placeholder="Folding details"
+                  placeholder="Enter folding details"
                   value={form.folding}
-                  onChange={(e) =>
-                    updateField("folding", e.target.value)
-                  }
+                  onChange={(e) => updateForm("folding", e.target.value)}
                 />
               </div>
 
@@ -876,115 +1008,100 @@ Status: ${order.status.toUpperCase()}
                 <label>Delivery Date</label>
                 <input
                   type="date"
+                  min={form.date}
                   value={form.deliveryDate}
-                  onChange={(e) =>
-                    updateField("deliveryDate", e.target.value)
-                  }
+                  onChange={(e) => updateForm("deliveryDate", e.target.value)}
+                />
+              </div>
+
+              <div className="form-group full-width">
+                <label>Printing</label>
+                <textarea
+                  placeholder="Enter printing instructions"
+                  value={form.printing}
+                  onChange={(e) => updateForm("printing", e.target.value)}
+                  rows={3}
                 />
               </div>
             </div>
 
-            {/* PRODUCT DETAILS */}
-            <div className="items-heading">
-              <h3>Product Details</h3>
+            {/* PRODUCTS — part of the same form, no separate box */}
+            <div className="products-block">
+              {form.products.map((product, index) => (
+                <div className="product-row" key={product.id}>
+                  <span className="product-index">{index + 1}</span>
+
+                  <div className="pf pf-particulars">
+                    <label>Particulars</label>
+                    <input
+                      type="text"
+                      placeholder="Enter product particulars"
+                      value={product.particulars}
+                      onChange={(e) =>
+                        updateProduct(product.id, "particulars", e.target.value)
+                      }
+                    />
+                  </div>
+
+                  <div className="pf pf-qty">
+                    <label>Qty</label>
+                    <input
+                      type="number"
+                      min="1"
+                      placeholder="Enter quantity"
+                      value={product.qty}
+                      onChange={(e) =>
+                        updateProduct(product.id, "qty", e.target.value)
+                      }
+                    />
+                  </div>
+
+                  <div className="pf pf-rate">
+                    <label>Rate</label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="any"
+                      placeholder="Enter rate"
+                      value={product.rate}
+                      onChange={(e) =>
+                        updateProduct(product.id, "rate", e.target.value)
+                      }
+                    />
+                  </div>
+
+                  <div className="pf pf-amount">
+                    <label>Amount</label>
+                    <div className="product-amount">
+                      ₹{money(amountOf(product))}
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    className="remove-item-button"
+                    onClick={() => removeProduct(product.id)}
+                    title="Remove product"
+                    aria-label={`Remove product ${index + 1}`}
+                  >
+                    ×
+                  </button>
+                </div>
+              ))}
 
               <button
                 type="button"
-                className="secondary-button"
-                onClick={addItem}
+                className="add-product-button"
+                onClick={addProduct}
               >
-                + Add Item
+                + Add another product
               </button>
             </div>
 
-            <div className="items-table-wrapper">
-              <table className="items-table">
-                <thead>
-                  <tr>
-                    <th>Details</th>
-                    <th>Qty / Pcs</th>
-                    <th>Rate</th>
-                    <th>Amount</th>
-                    <th>Action</th>
-                  </tr>
-                </thead>
-
-                <tbody>
-                  {form.items.map((item, index) => (
-                    <tr key={index}>
-                      <td>
-                        <input
-                          type="text"
-                          placeholder="Product details"
-                          value={item.details}
-                          onChange={(e) =>
-                            updateItem(
-                              index,
-                              "details",
-                              e.target.value
-                            )
-                          }
-                        />
-                      </td>
-
-                      <td>
-                        <input
-                          type="number"
-                          min="0"
-                          placeholder="Qty"
-                          value={item.qty}
-                          onChange={(e) =>
-                            updateItem(
-                              index,
-                              "qty",
-                              e.target.value
-                            )
-                          }
-                        />
-                      </td>
-
-                      <td>
-                        <input
-                          type="number"
-                          min="0"
-                          step="any"
-                          placeholder="Rate"
-                          value={item.rate}
-                          onChange={(e) =>
-                            updateItem(
-                              index,
-                              "rate",
-                              e.target.value
-                            )
-                          }
-                        />
-                      </td>
-
-                      <td className="amount-cell">
-                        ₹{money(getItemAmount(item))}
-                      </td>
-
-                      <td>
-                        <button
-                          type="button"
-                          className="remove-item-button"
-                          onClick={() => removeItem(index)}
-                          title="Remove item"
-                        >
-                          ×
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-
-            {/* TOTALS */}
             <div className="total-section">
               <div>
                 <span>Total Quantity</span>
-                <strong>{totalQty}</strong>
+                <strong>{totalQuantity}</strong>
               </div>
 
               <div>
@@ -999,7 +1116,7 @@ Status: ${order.status.toUpperCase()}
 
               <div className="grand-total">
                 <span>Grand Total</span>
-                <strong>₹{money(total)}</strong>
+                <strong>₹{money(grandTotal)}</strong>
               </div>
             </div>
 
@@ -1009,14 +1126,9 @@ Status: ${order.status.toUpperCase()}
           </form>
         </section>
 
-        {/* ORDER HISTORY */}
         <section className="orders-section">
           <div className="section-heading">
-            <div>
-              <h2>Order History</h2>
-              <p>View and manage all your orders.</p>
-            </div>
-
+            <h2>Order History</h2>
             <input
               className="search-input"
               type="search"
@@ -1026,16 +1138,17 @@ Status: ${order.status.toUpperCase()}
             />
           </div>
 
-          {/* ORDER TABS */}
           <div className="tabs">
             <button
+              type="button"
               className={activeTab === "all" ? "active" : ""}
               onClick={() => setActiveTab("all")}
             >
-              All Orders ({orders.length})
+              All ({orders.length})
             </button>
 
             <button
+              type="button"
               className={activeTab === "pending" ? "active" : ""}
               onClick={() => setActiveTab("pending")}
             >
@@ -1043,13 +1156,7 @@ Status: ${order.status.toUpperCase()}
             </button>
 
             <button
-              className={activeTab === "upcoming" ? "active" : ""}
-              onClick={() => setActiveTab("upcoming")}
-            >
-              Upcoming ({upcomingCount})
-            </button>
-
-            <button
+              type="button"
               className={activeTab === "completed" ? "active" : ""}
               onClick={() => setActiveTab("completed")}
             >
@@ -1057,24 +1164,20 @@ Status: ${order.status.toUpperCase()}
             </button>
           </div>
 
-          {/* ORDER CARDS */}
           {filteredOrders.length === 0 ? (
             <div className="empty-state">
               <h3>No orders found</h3>
-              <p>Your orders will appear here after saving.</p>
+              <p>Saved orders will appear here.</p>
             </div>
           ) : (
             <div className="orders-grid">
               {filteredOrders.map((order) => (
                 <article className="order-card" key={order.id}>
                   <div className="order-card-header">
-                    <h3>ORDER #{order.orderNo}</h3>
-
+                    <h3>{formatOrderNumber(order.orderNo)}</h3>
                     <span
                       className={`status ${
-                        order.status === "completed"
-                          ? "completed"
-                          : "pending"
+                        order.status === "completed" ? "completed" : "pending"
                       }`}
                     >
                       {order.status}
@@ -1088,58 +1191,82 @@ Status: ${order.status.toUpperCase()}
 
                   <div className="order-details">
                     <p>
-                      Qty: <strong>{order.qty}</strong>
+                      Order Date: <strong>{formatDate(order.date)}</strong>
                     </p>
-
+                    <p>
+                      Delivery Date:{" "}
+                      <strong>{formatDate(order.deliveryDate)}</strong>
+                    </p>
                     <p>
                       Size: <strong>{order.size || "-"}</strong>
                     </p>
-
                     <p>
-                      GST: <strong>{order.gst}%</strong>
+                      Handle: <strong>{order.handle}</strong>
                     </p>
-
                     <p>
-                      Total:{" "}
-                      <strong>₹{money(getOrderTotal(order))}</strong>
+                      Quantity: <strong>{quantityOf(order.products)}</strong>
                     </p>
-
                     <p>
-                      Delivery:{" "}
-                      <strong>{formatDate(order.deliveryDate)}</strong>
+                      Total: <strong>₹{money(totalOf(order))}</strong>
                     </p>
                   </div>
 
-                  {order.status === "completed" &&
-                    order.completedAt && (
-                      <p className="completed-date">
-                        ✓ Completed on:{" "}
-                        {new Date(order.completedAt).toLocaleString(
-                          "en-IN"
-                        )}
-                      </p>
-                    )}
+                  {order.status === "completed" && order.completedAt && (
+                    <p className="completed-date">
+                      Completed:{" "}
+                      {new Date(order.completedAt).toLocaleString("en-IN")}
+                    </p>
+                  )}
 
                   <div className="order-actions">
                     <button
-                      onClick={() => downloadPDF(order)}
+                      type="button"
                       className="action-button"
+                      onClick={() => downloadPDF(order)}
                     >
-                      ↓ PDF
+                      Download PDF
                     </button>
 
                     <button
-                      onClick={() => shareWhatsApp(order)}
+                      type="button"
                       className="action-button whatsapp-button"
+                      onClick={() => shareWhatsApp(order)}
                     >
                       WhatsApp
                     </button>
 
                     <button
-                      onClick={() => setSelectedOrder(order)}
+                      type="button"
                       className="action-button"
+                      onClick={() => setSelectedOrder(order)}
                     >
-                      Details
+                      View Details
+                    </button>
+
+                    {order.status === "pending" ? (
+                      <button
+                        type="button"
+                        className="action-button success-button"
+                        onClick={() => markCompleted(order.id)}
+                      >
+                        ✓ Successful
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className="action-button"
+                        onClick={() => markPending(order.id)}
+                      >
+                        Move to Pending
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      className="delete-button"
+                      onClick={() => deleteOrder(order.id)}
+                    >
+                      Delete
                     </button>
                   </div>
                 </article>
@@ -1149,116 +1276,100 @@ Status: ${order.status.toUpperCase()}
         </section>
       </main>
 
-      {/* ORDER DETAILS MODAL */}
       {selectedOrder && (
-        <div
-          className="modal-overlay"
-          onClick={() => setSelectedOrder(null)}
-        >
-          <div
-            className="order-modal"
-            onClick={(e) => e.stopPropagation()}
-          >
+        <div className="modal-overlay" onClick={() => setSelectedOrder(null)}>
+          <div className="order-modal" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
-              <h2>ORDER #{selectedOrder.orderNo}</h2>
-
+              <h2>{formatOrderNumber(selectedOrder.orderNo)}</h2>
               <button
-                onClick={() => setSelectedOrder(null)}
+                type="button"
                 className="modal-close"
+                onClick={() => setSelectedOrder(null)}
               >
                 ×
               </button>
             </div>
 
-            <h3>{selectedOrder.customer}</h3>
-            <p>{selectedOrder.address}</p>
-
             <div className="modal-details">
               <p>
-                Order Date:{" "}
-                <strong>{formatDate(selectedOrder.date)}</strong>
+                Customer: <strong>{selectedOrder.customer}</strong>
               </p>
-
+              <p>
+                Address: <strong>{selectedOrder.address}</strong>
+              </p>
               <p>
                 Size: <strong>{selectedOrder.size || "-"}</strong>
               </p>
-
               <p>
-                Handle:{" "}
-                <strong>{selectedOrder.handle || "-"}</strong>
+                Order Date: <strong>{formatDate(selectedOrder.date)}</strong>
               </p>
-
               <p>
-                Printing:{" "}
-                <strong>{selectedOrder.printing || "-"}</strong>
+                Delivery Date:{" "}
+                <strong>{formatDate(selectedOrder.deliveryDate)}</strong>
               </p>
-
               <p>
-                Folding:{" "}
-                <strong>{selectedOrder.folding || "-"}</strong>
+                GST: <strong>{selectedOrder.gst}%</strong>
               </p>
-
               <p>
-                Delivery:{" "}
-                <strong>
-                  {formatDate(selectedOrder.deliveryDate)}
-                </strong>
+                Handle: <strong>{selectedOrder.handle}</strong>
+              </p>
+              <p>
+                Folding: <strong>{selectedOrder.folding || "-"}</strong>
+              </p>
+              <p className="modal-printing">
+                Printing: <strong>{selectedOrder.printing || "-"}</strong>
               </p>
             </div>
 
-            <h3>Product Details</h3>
+            <h3>Products</h3>
 
-            <div className="items-table-wrapper">
-              <table className="items-table">
-                <thead>
-                  <tr>
-                    <th>Details</th>
-                    <th>Qty</th>
-                    <th>Rate</th>
-                    <th>Amount</th>
-                  </tr>
-                </thead>
-
-                <tbody>
-                  {(selectedOrder.items || []).map((item, index) => (
-                    <tr key={index}>
-                      <td>{item.details || "-"}</td>
-                      <td>{item.qty || 0}</td>
-                      <td>{item.rate || 0}</td>
-                      <td>₹{money(getItemAmount(item))}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+            <div className="modal-products">
+              {(selectedOrder.products || []).map((product, index) => (
+                <div className="modal-product" key={product.id || index}>
+                  <span className="product-index">{index + 1}</span>
+                  <div className="modal-product-name">
+                    {product.particulars}
+                  </div>
+                  <div className="modal-product-meta">
+                    {product.qty} × ₹{money(product.rate)}
+                    <strong>₹{money(amountOf(product))}</strong>
+                  </div>
+                </div>
+              ))}
             </div>
 
             <div className="modal-total">
               <p>
-                Subtotal:{" "}
-                <strong>₹{money(selectedOrder.subtotal)}</strong>
+                Subtotal <strong>₹{money(selectedOrder.subtotal)}</strong>
               </p>
-
               <p>
-                GST ({selectedOrder.gst}%):{" "}
+                GST ({selectedOrder.gst}%){" "}
                 <strong>₹{money(selectedOrder.gstAmount)}</strong>
               </p>
-
-              <h3>
-                Grand Total: ₹{money(getOrderTotal(selectedOrder))}
-              </h3>
+              <h3>Grand Total: ₹{money(totalOf(selectedOrder))}</h3>
             </div>
 
             <div className="modal-actions">
+              <button
+                type="button"
+                className="action-button"
+                onClick={() => downloadPDF(selectedOrder)}
+              >
+                Download PDF
+              </button>
+
               {selectedOrder.status === "pending" ? (
                 <button
-                  className="primary-button"
+                  type="button"
+                  className="action-button success-button"
                   onClick={() => markCompleted(selectedOrder.id)}
                 >
-                  ✓ Mark Completed
+                  ✓ Successful
                 </button>
               ) : (
                 <button
-                  className="secondary-button"
+                  type="button"
+                  className="action-button"
                   onClick={() => markPending(selectedOrder.id)}
                 >
                   Move to Pending
@@ -1266,20 +1377,7 @@ Status: ${order.status.toUpperCase()}
               )}
 
               <button
-                className="action-button"
-                onClick={() => downloadPDF(selectedOrder)}
-              >
-                Download PDF
-              </button>
-
-              <button
-                className="action-button whatsapp-button"
-                onClick={() => shareWhatsApp(selectedOrder)}
-              >
-                Share WhatsApp
-              </button>
-
-              <button
+                type="button"
                 className="delete-button"
                 onClick={() => deleteOrder(selectedOrder.id)}
               >
@@ -1290,13 +1388,10 @@ Status: ${order.status.toUpperCase()}
         </div>
       )}
 
-      {/* SUCCESS MESSAGE */}
       {toast && <div className="toast">{toast}</div>}
 
       <footer className="footer">
-        <p>
-          © {new Date().getFullYear()} Mohan Tex. All Rights Reserved.
-        </p>
+        <p>© {new Date().getFullYear()} Mohan Tex. All Rights Reserved.</p>
       </footer>
     </div>
   );
